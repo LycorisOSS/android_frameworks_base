@@ -70,6 +70,7 @@ public class HidlToAidlSessionAdapter implements ISession {
     private long mGenerateChallengeResult = INVALID_VALUE;
     @NonNull private Supplier<IBiometricsFace> mSession;
     private HidlToAidlCallbackConverter mHidlToAidlCallbackConverter;
+    private boolean mCallbackRegistered;
     private int mFeature = INVALID_VALUE;
 
     public HidlToAidlSessionAdapter(Context context, Supplier<IBiometricsFace> session,
@@ -318,15 +319,21 @@ public class HidlToAidlSessionAdapter implements ISession {
         return mGeneratedChallengeCount.size();
     }
 
+    boolean isCallbackRegistered() {
+        return mCallbackRegistered;
+    }
+
     private void setCallback(AidlResponseHandler aidlResponseHandler) {
         mHidlToAidlCallbackConverter = new HidlToAidlCallbackConverter(aidlResponseHandler);
         try {
-            if (mSession.get() != null) {
-                long halId = mSession.get().setCallback(mHidlToAidlCallbackConverter).value;
+            final IBiometricsFace daemon = mSession.get();
+            if (daemon != null) {
+                long halId = daemon.setCallback(mHidlToAidlCallbackConverter).value;
                 Slog.d(TAG, "Face HAL ready, HAL ID: " + halId);
                 if (halId == 0) {
                     Slog.d(TAG, "Unable to set HIDL callback.");
                 }
+                mCallbackRegistered = true;
             } else {
                 Slog.e(TAG, "Unable to set HIDL callback. HIDL daemon is null.");
             }

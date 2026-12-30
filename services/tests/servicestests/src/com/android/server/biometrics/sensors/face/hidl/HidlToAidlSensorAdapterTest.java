@@ -55,6 +55,7 @@ import com.android.server.biometrics.sensors.BiometricUtils;
 import com.android.server.biometrics.sensors.LockoutResetDispatcher;
 import com.android.server.biometrics.sensors.LockoutTracker;
 import com.android.server.biometrics.sensors.face.aidl.AidlResponseHandler;
+import com.android.server.biometrics.sensors.face.aidl.AidlSession;
 import com.android.server.biometrics.sensors.face.aidl.FaceEnrollClient;
 import com.android.server.biometrics.sensors.face.aidl.FaceProvider;
 import com.android.server.biometrics.sensors.face.aidl.FaceResetLockoutClient;
@@ -65,6 +66,8 @@ import org.junit.Test;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+
+import java.util.concurrent.atomic.AtomicReference;
 
 public class HidlToAidlSensorAdapterTest {
     private static final String TAG = "HidlToAidlSensorAdapterTest";
@@ -228,6 +231,62 @@ public class HidlToAidlSensorAdapterTest {
         assertThat(mHidlToAidlSensorAdapter.getLazySession().get().getUserId()).isEqualTo(
                 UserHandle.USER_NULL);
         verify(mBiometricScheduler).reset();
+    }
+
+    @Test
+    public void getSessionRegistersCallbackWhenDaemonConnects() throws RemoteException {
+        final AtomicReference<IBiometricsFace> daemonRef = new AtomicReference<>(null);
+        final HidlFaceSensorConfig faceSensorConfig = new HidlFaceSensorConfig();
+        faceSensorConfig.parse(String.format("%d:8:15", SENSOR_ID), mContext);
+        final HidlToAidlSensorAdapter adapter = new HidlToAidlSensorAdapter(
+                mFaceProvider, mContext, new Handler(mLooper.getLooper()), faceSensorConfig,
+                mLockoutResetDispatcherForSensor, mBiometricContext,
+                false /* resetLockoutRequiresChallenge */, mInternalCleanupAndGetFeatureRunnable,
+                mAuthSessionCoordinator, null /* daemon */, mAidlResponseHandlerCallback) {
+            @Override
+            IBiometricsFace getIBiometricsFace() {
+                return daemonRef.get();
+            }
+        };
+        adapter.init(mLockoutResetDispatcherForSensor, mFaceProvider);
+        adapter.handleUserChanged(USER_ID);
+
+        final AidlSession firstSession = adapter.getLazySession().get();
+        assertThat(adapter.getSessionForUser(USER_ID)).isNull();
+        verify(mDaemon, never()).setCallback(any());
+
+        daemonRef.set(mDaemon);
+        final AidlSession secondSession = adapter.getLazySession().get();
+        assertThat(secondSession).isNotSameInstanceAs(firstSession);
+        assertThat(adapter.getSessionForUser(USER_ID)).isSameInstanceAs(secondSession);
+        verify(mDaemon).setCallback(any());
+    }
+
+    @Test
+    public void getSessionDoesNotCacheOnSetCallbackError() throws RemoteException {
+        when(mDaemon.setCallback(any())).thenThrow(new RemoteException());
+
+        mHidlToAidlSensorAdapter.getLazySession().get();
+
+        assertThat(mHidlToAidlSensorAdapter.getSessionForUser(USER_ID)).isNull();
+    }
+
+    @Test
+    public void getSessionCachesWhenTestHalEnabled() {
+        when(mFaceProvider.getTestHalEnabled()).thenReturn(true);
+        final HidlFaceSensorConfig faceSensorConfig = new HidlFaceSensorConfig();
+        faceSensorConfig.parse(String.format("%d:8:15", SENSOR_ID), mContext);
+        final HidlToAidlSensorAdapter adapter = new HidlToAidlSensorAdapter(
+                mFaceProvider, mContext, new Handler(mLooper.getLooper()), faceSensorConfig,
+                mLockoutResetDispatcherForSensor, mBiometricContext,
+                false /* resetLockoutRequiresChallenge */, mInternalCleanupAndGetFeatureRunnable,
+                mAuthSessionCoordinator, null /* daemon */, mAidlResponseHandlerCallback);
+        adapter.init(mLockoutResetDispatcherForSensor, mFaceProvider);
+        adapter.handleUserChanged(USER_ID);
+
+        final AidlSession session = adapter.getLazySession().get();
+
+        assertThat(adapter.getSessionForUser(USER_ID)).isSameInstanceAs(session);
     }
 
     private void setLockoutTimed() {

@@ -26,6 +26,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -58,6 +59,7 @@ import com.android.server.biometrics.sensors.LockoutResetDispatcher;
 import com.android.server.biometrics.sensors.LockoutTracker;
 import com.android.server.biometrics.sensors.fingerprint.GestureAvailabilityDispatcher;
 import com.android.server.biometrics.sensors.fingerprint.aidl.AidlResponseHandler;
+import com.android.server.biometrics.sensors.fingerprint.aidl.AidlSession;
 import com.android.server.biometrics.sensors.fingerprint.aidl.FingerprintEnrollClient;
 import com.android.server.biometrics.sensors.fingerprint.aidl.FingerprintProvider;
 import com.android.server.biometrics.sensors.fingerprint.aidl.FingerprintResetLockoutClient;
@@ -68,6 +70,8 @@ import org.junit.Test;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+
+import java.util.concurrent.atomic.AtomicReference;
 
 @Presubmit
 @SmallTest
@@ -239,6 +243,62 @@ public class HidlToAidlSensorAdapterTest {
         assertThat(mHidlToAidlSensorAdapter.getLazySession().get().getUserId()).isEqualTo(
                 UserHandle.USER_NULL);
         verify(mBiometricScheduler).reset();
+    }
+
+    @Test
+    public void getSessionRegistersCallbackWhenDaemonConnects() throws RemoteException {
+        final AtomicReference<IBiometricsFingerprint> daemonRef = new AtomicReference<>(null);
+        final HidlFingerprintSensorConfig sensorConfig = new HidlFingerprintSensorConfig();
+        sensorConfig.parse(String.format("%d:2:15", SENSOR_ID), mContext);
+        final HidlToAidlSensorAdapter adapter = new HidlToAidlSensorAdapter(
+                mFingerprintProvider, mContext, new Handler(mLooper.getLooper()),
+                sensorConfig, mLockoutResetDispatcherForSensor, mBiometricContext,
+                false /* resetLockoutRequiresHardwareAuthToken */, mInternalCleanupRunnable,
+                mAuthSessionCoordinator, null /* daemon */, mAidlResponseHandlerCallback) {
+            @Override
+            IBiometricsFingerprint getIBiometricsFingerprint() {
+                return daemonRef.get();
+            }
+        };
+        adapter.init(mGestureAvailabilityDispatcher, mLockoutResetDispatcherForSensor);
+        adapter.handleUserChanged(USER_ID);
+
+        final AidlSession firstSession = adapter.getLazySession().get();
+        assertThat(adapter.getSessionForUser(USER_ID)).isNull();
+        verify(mDaemon, never()).setNotify(any());
+
+        daemonRef.set(mDaemon);
+        final AidlSession secondSession = adapter.getLazySession().get();
+        assertThat(secondSession).isNotSameInstanceAs(firstSession);
+        assertThat(adapter.getSessionForUser(USER_ID)).isSameInstanceAs(secondSession);
+        verify(mDaemon).setNotify(any());
+    }
+
+    @Test
+    public void getSessionDoesNotCacheOnSetNotifyError() throws RemoteException {
+        when(mDaemon.setNotify(any())).thenThrow(new RemoteException());
+
+        mHidlToAidlSensorAdapter.getLazySession().get();
+
+        assertThat(mHidlToAidlSensorAdapter.getSessionForUser(USER_ID)).isNull();
+    }
+
+    @Test
+    public void getSessionCachesWhenTestHalEnabled() {
+        when(mFingerprintProvider.getTestHalEnabled()).thenReturn(true);
+        final HidlFingerprintSensorConfig sensorConfig = new HidlFingerprintSensorConfig();
+        sensorConfig.parse(String.format("%d:2:15", SENSOR_ID), mContext);
+        final HidlToAidlSensorAdapter adapter = new HidlToAidlSensorAdapter(
+                mFingerprintProvider, mContext, new Handler(mLooper.getLooper()),
+                sensorConfig, mLockoutResetDispatcherForSensor, mBiometricContext,
+                false /* resetLockoutRequiresHardwareAuthToken */, mInternalCleanupRunnable,
+                mAuthSessionCoordinator, null /* daemon */, mAidlResponseHandlerCallback);
+        adapter.init(mGestureAvailabilityDispatcher, mLockoutResetDispatcherForSensor);
+        adapter.handleUserChanged(USER_ID);
+
+        final AidlSession session = adapter.getLazySession().get();
+
+        assertThat(adapter.getSessionForUser(USER_ID)).isSameInstanceAs(session);
     }
 
     private void setLockoutPermanent() {

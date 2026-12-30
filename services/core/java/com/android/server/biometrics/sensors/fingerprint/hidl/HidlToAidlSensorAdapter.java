@@ -179,10 +179,13 @@ public class HidlToAidlSensorAdapter extends Sensor implements IHwBinder.DeathRe
     private synchronized AidlSession getSession() {
         if (mSession != null && mDaemon != null) {
             return mSession;
-        } else {
-            return mSession = new AidlSession(this::getIBiometricsFingerprint,
-                    mCurrentUserId, getAidlResponseHandler());
         }
+        final AidlSession session = new AidlSession(this::getIBiometricsFingerprint,
+                mCurrentUserId, getAidlResponseHandler());
+        final HidlToAidlSessionAdapter sessionAdapter =
+                (HidlToAidlSessionAdapter) session.getSession();
+        mSession = sessionAdapter.isCallbackRegistered() ? session : null;
+        return session;
     }
 
     private AidlResponseHandler getAidlResponseHandler() {
@@ -222,6 +225,7 @@ public class HidlToAidlSensorAdapter extends Sensor implements IHwBinder.DeathRe
             return null;
         }
 
+        mSession = null;
         mDaemon.asBinder().linkToDeath(this, 0 /* flags */);
         scheduleLoadAuthenticatorIds();
         mInternalCleanupRunnable.run();

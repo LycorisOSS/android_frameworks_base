@@ -50,6 +50,7 @@ public class HidlToAidlSessionAdapter implements ISession {
     private final Supplier<IBiometricsFingerprint> mSession;
     private final int mUserId;
     private HidlToAidlCallbackConverter mHidlToAidlCallbackConverter;
+    private boolean mCallbackRegistered;
 
     public HidlToAidlSessionAdapter(Supplier<IBiometricsFingerprint> session, int userId,
             AidlResponseHandler aidlResponseHandler) {
@@ -221,15 +222,21 @@ public class HidlToAidlSessionAdapter implements ISession {
         mSession.get().setActiveGroup(userId, absolutePath);
     }
 
+    boolean isCallbackRegistered() {
+        return mCallbackRegistered;
+    }
+
     private void setCallback(AidlResponseHandler aidlResponseHandler) {
         mHidlToAidlCallbackConverter = new HidlToAidlCallbackConverter(aidlResponseHandler);
         try {
-            if (mSession.get() != null) {
-                long halId = mSession.get().setNotify(mHidlToAidlCallbackConverter);
+            final IBiometricsFingerprint daemon = mSession.get();
+            if (daemon != null) {
+                long halId = daemon.setNotify(mHidlToAidlCallbackConverter);
                 Slog.d(TAG, "Fingerprint HAL ready, HAL ID: " + halId);
                 if (halId == 0) {
                     Slog.d(TAG, "Unable to set HIDL callback.");
                 }
+                mCallbackRegistered = true;
             } else {
                 Slog.e(TAG, "Unable to set HIDL callback. HIDL daemon is null.");
             }

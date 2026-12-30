@@ -111,6 +111,7 @@ public class HidlToAidlSensorAdapter extends Sensor implements IHwBinder.DeathRe
                     @Override
                     public void onHardwareUnavailable() {
                         mDaemon = null;
+                        mSession = null;
                         mCurrentUserId = UserHandle.USER_NULL;
                     }
                 } : aidlResponseHandlerCallback;
@@ -174,10 +175,13 @@ public class HidlToAidlSensorAdapter extends Sensor implements IHwBinder.DeathRe
     @NonNull AidlSession getSession() {
         if (mDaemon != null && mSession != null) {
             return mSession;
-        } else {
-            return mSession = new AidlSession(getContext(), this::getIBiometricsFace,
-                    mCurrentUserId, getAidlResponseHandler());
         }
+        final AidlSession session = new AidlSession(getContext(), this::getIBiometricsFace,
+                mCurrentUserId, getAidlResponseHandler());
+        final HidlToAidlSessionAdapter sessionAdapter =
+                (HidlToAidlSessionAdapter) session.getSession();
+        mSession = sessionAdapter.isCallbackRegistered() ? session : null;
+        return session;
     }
 
     private AidlResponseHandler getAidlResponseHandler() {
@@ -192,7 +196,7 @@ public class HidlToAidlSensorAdapter extends Sensor implements IHwBinder.DeathRe
                 getFaceUtilsInstance());
     }
 
-    private IBiometricsFace getIBiometricsFace() {
+    @VisibleForTesting IBiometricsFace getIBiometricsFace() {
         if (mFaceProvider.getTestHalEnabled()) {
             final TestHal testHal = new TestHal(getContext(), getSensorProperties().sensorId);
             testHal.setCallback(new HidlToAidlCallbackConverter(getAidlResponseHandler()));
@@ -220,6 +224,7 @@ public class HidlToAidlSensorAdapter extends Sensor implements IHwBinder.DeathRe
             return null;
         }
 
+        mSession = null;
         mDaemon.asBinder().linkToDeath(this, 0 /* flags */);
 
         scheduleLoadAuthenticatorIds();
