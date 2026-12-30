@@ -111,6 +111,7 @@ public class BiometricSchedulerTest {
     private IBinder mToken;
     private int mCurrentUserId = UserHandle.USER_SYSTEM;
     private boolean mShouldFailStopUser = false;
+    private boolean mShouldFailStartUser = false;
     private final List<Integer> mStartedUsers = new ArrayList<>();
     private final StartUserClient.UserStartedCallback<ISession> mUserStartedCallback =
             (newUserId, newUser, halInterfaceVersion) -> {
@@ -174,7 +175,8 @@ public class BiometricSchedulerTest {
                         mStartUserClientCount++;
                         return new TestStartUserClient(mContext, () -> mFingerprint, mToken,
                                 newUserId, TEST_SENSOR_ID, mBiometricLogger, mBiometricContext,
-                                mUserStartedCallback, mStartOperationsFinish);
+                                mUserStartedCallback, mStartOperationsFinish,
+                                () -> mShouldFailStartUser);
                     }
                 });
     }
@@ -1051,6 +1053,64 @@ public class BiometricSchedulerTest {
         assertThat(mScheduler.getStopUserClient()).isEqualTo(null);
     }
 
+    @Test
+    public void testStartUser_failsAbortsPending() {
+        mCurrentUserId = UserHandle.USER_NULL;
+        mShouldFailStartUser = true;
+
+        final TestHalClientMonitor client1 = new TestHalClientMonitor(mContext, mToken,
+                () -> mock(Object.class));
+        final TestHalClientMonitor client2 = new TestHalClientMonitor(mContext, mToken,
+                () -> mock(Object.class));
+        final ClientMonitorCallback callback1 = mock(ClientMonitorCallback.class);
+        final ClientMonitorCallback callback2 = mock(ClientMonitorCallback.class);
+
+        mScheduler.scheduleClientMonitor(client1, callback1);
+        mScheduler.scheduleClientMonitor(client2, callback2);
+        waitForIdle();
+
+        assertThat(mStartUserClientCount).isEqualTo(1);
+        assertThat(mStartedUsers).isEmpty();
+        assertTrue(client1.mUnableToStart);
+        assertTrue(client2.mUnableToStart);
+        verify(callback1).onClientFinished(eq(client1), eq(false) /* success */);
+        verify(callback2).onClientFinished(eq(client2), eq(false) /* success */);
+        verify(callback1, never()).onClientStarted(any());
+        verify(callback2, never()).onClientStarted(any());
+        assertNull(mScheduler.mCurrentOperation);
+        assertTrue(mScheduler.mPendingOperations.isEmpty());
+    }
+
+    @Test
+    public void testStartUser_failsAfterReset() {
+        mCurrentUserId = UserHandle.USER_NULL;
+        mStartOperationsFinish = false;
+
+        final BaseClientMonitor initialClient = createBaseClientMonitor();
+        when(initialClient.getTargetUserId()).thenReturn(5);
+        mScheduler.scheduleClientMonitor(initialClient);
+        waitForIdle();
+
+        final TestStartUserClient staleStartUserClient =
+                (TestStartUserClient) mScheduler.mCurrentOperation.getClientMonitor();
+        mScheduler.reset();
+
+        final TestHalClientMonitor newClient = new TestHalClientMonitor(mContext, mToken,
+                () -> mock(Object.class));
+        final ClientMonitorCallback newCallback = mock(ClientMonitorCallback.class);
+        mScheduler.scheduleClientMonitor(newClient, newCallback);
+        waitForIdle();
+
+        final BiometricSchedulerOperation currentOpAfterReset = mScheduler.mCurrentOperation;
+        staleStartUserClient.mCallback.onClientFinished(staleStartUserClient, false /* success */);
+        waitForIdle();
+
+        assertThat(mScheduler.mCurrentOperation).isSameInstanceAs(currentOpAfterReset);
+        assertFalse(newClient.mUnableToStart);
+        verify(newCallback, never()).onClientFinished(any(), anyBoolean());
+        assertEquals(1, mScheduler.mPendingOperations.size());
+    }
+
     private BiometricSchedulerProto getDump(boolean clearSchedulerBuffer) throws Exception {
         return BiometricSchedulerProto.parseFrom(mScheduler.dumpProtoState(clearSchedulerBuffer));
     }
@@ -1397,20 +1457,27 @@ public class BiometricSchedulerTest {
         }
     }
 
+    private interface StartUserClientShouldFail {
+        boolean shouldFail();
+    }
+
     private static class TestStartUserClient extends StartUserClient<IFingerprint, ISession> {
 
         @Mock
         private ISession mSession;
         private final boolean mShouldFinish;
+        private final StartUserClientShouldFail mShouldFailClient;
         ClientMonitorCallback mCallback;
 
         TestStartUserClient(@NonNull Context context,
                 @NonNull Supplier<IFingerprint> lazyDaemon, @Nullable IBinder token, int userId,
                 int sensorId, @NonNull BiometricLogger logger,
                 @NonNull BiometricContext biometricContext,
-                @NonNull UserStartedCallback<ISession> callback, boolean shouldFinish) {
+                @NonNull UserStartedCallback<ISession> callback, boolean shouldFinish,
+                StartUserClientShouldFail shouldFail) {
             super(context, lazyDaemon, token, userId, sensorId, logger, biometricContext, callback);
             mShouldFinish = shouldFinish;
+            mShouldFailClient = shouldFail;
         }
 
         @Override
@@ -1424,9 +1491,13 @@ public class BiometricSchedulerTest {
 
             mCallback = callback;
             if (mShouldFinish) {
-                mUserStartedCallback.onUserStarted(
-                        getTargetUserId(), mSession, 1 /* halInterfaceVersion */);
-                callback.onClientFinished(this, true /* success */);
+                if (mShouldFailClient.shouldFail()) {
+                    callback.onClientFinished(this, false /* success */);
+                } else {
+                    mUserStartedCallback.onUserStarted(
+                            getTargetUserId(), mSession, 1 /* halInterfaceVersion */);
+                    callback.onClientFinished(this, true /* success */);
+                }
             }
         }
 

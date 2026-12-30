@@ -59,6 +59,11 @@ public class FaceStartUserClient extends StartUserClient<IFace, ISession> {
     protected void startHalOperation() {
         try {
             final IFace hal = getFreshDaemon();
+            if (hal == null) {
+                Slog.e(TAG, "Unable to start user: HAL is null");
+                getCallback().onClientFinished(this, false /* success */);
+                return;
+            }
             final int version = hal.getInterfaceVersion();
             final ISession newSession = hal.createSession(getSensorId(),
                     getTargetUserId(), mSessionCallback);
